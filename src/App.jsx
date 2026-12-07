@@ -290,6 +290,8 @@ export default function App() {
 
     if (acertou) {
       atualizacoes[`players/${quemRespondeu}/score`] = (jogador?.score || 0) + 10;
+    } else {
+      atualizacoes[`players/${quemRespondeu}/score`] = (jogador?.score || 0) - 5;
     }
 
     await update(ref(db, `rooms/${codigoSala}`), atualizacoes);
@@ -692,10 +694,10 @@ export default function App() {
           >
             {sala.lastResult.playerAvatar} {sala.lastResult.playerName}{' '}
             {sala.lastResult.selectedIndex === -1
-              ? 'deixou o tempo acabar! ⏰'
+              ? 'deixou o tempo acabar! -5 pontos ⏰'
               : sala.lastResult.correct
               ? 'ACERTOU! +10 pontos 🎉'
-              : 'ERROU! ❌'}
+              : 'ERROU! -5 pontos ❌'}
           </div>
         )}
 

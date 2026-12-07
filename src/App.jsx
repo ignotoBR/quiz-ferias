@@ -68,6 +68,7 @@ export default function App() {
   const [tempoRestante, setTempoRestante] = useState(10);
   const [somAtivo, setSomAtivo] = useState(true);
   const ultimoEstadoSom = useRef('');
+  const [esperandoConfirmacao, setEsperandoConfirmacao] = useState(false);
 
   // Login anônimo automático
   useEffect(() => {
@@ -98,7 +99,7 @@ export default function App() {
         setCodigoSala('');
         return;
       }
-      setSala(dados);
+      setSala(dados); setEsperandoConfirmacao(false);
     });
     return () => unsub();
   }, [codigoSala]);
@@ -250,18 +251,24 @@ export default function App() {
   };
 
   const apertarBotaoVermelho = async () => {
-    if (!codigoSala || !meuId) return;
+    if (!codigoSala || !meuId || esperandoConfirmacao) return;
+    setEsperandoConfirmacao(true);
+
     const salaRef = ref(db, `rooms/${codigoSala}`);
 
-    await runTransaction(salaRef, (atual) => {
-      if (!atual) return atual;
-      if (atual.roundState === 'OPEN' && !atual.buzzedBy && !atual.blockedPlayers?.[meuId]) {
-        atual.roundState = 'BUZZED';
-        atual.buzzedBy = meuId;
-        atual.buzzedAt = Date.now();
-      }
-      return atual;
-    });
+    try {
+      await runTransaction(salaRef, (atual) => {
+        if (!atual) return atual;
+        if (atual.roundState === 'OPEN' && !atual.buzzedBy && !atual.blockedPlayers?.[meuId]) {
+          atual.roundState = 'BUZZED';
+          atual.buzzedBy = meuId;
+          atual.buzzedAt = Date.now();
+        }
+        return atual;
+      });
+    } finally {
+      setEsperandoConfirmacao(false);
+    }
   };
 
   const responderAlternativa = async (indiceEscolhido) => {
@@ -627,7 +634,8 @@ export default function App() {
 
   // ================= TELA 3: PARTIDA EM ANDAMENTO =================
   const pergunta = sala.questions?.[sala.currentQuestion];
-  const euApertei = sala.roundState === 'BUZZED' && sala.buzzedBy === meuId;
+  const euApertei = !esperandoConfirmacao && sala.roundState === 'BUZZED' && sala.buzzedBy === meuId;
+  const outroAperteiAntes = sala.roundState === 'BUZZED' && sala.buzzedBy && sala.buzzedBy !== meuId;
   const estouBloqueado = Boolean(sala.blockedPlayers?.[meuId]);
   const jogadorRespondendo = sala.buzzedBy ? sala.players?.[sala.buzzedBy] : null;
   const tempoTotal = sala.settings?.answerTime || 10;
@@ -663,19 +671,51 @@ export default function App() {
           ))}
         </div>
 
-        {/* Cartão da Pergunta */}
-        <div className="bg-white text-slate-900 rounded-3xl p-5 shadow-xl">
-          <h2 className="text-lg sm:text-xl font-black leading-snug">{pergunta?.pergunta}</h2>
-        </div>
+        {/* Cartão da Pergunta (some apenas para quem clicou no botão vermelho durante sua vez de responder) */}
+        {euApertei ? (
+          <div className="bg-white/10 border border-amber-400/40 text-amber-200 rounded-3xl p-5 text-center shadow-xl">
+            <div className="text-lg font-black">🙈 Pergunta escondida!</div>
+            <p className="text-xs text-indigo-200 mt-1">
+              Escolha a alternativa certa antes que o tempo acabe!
+            </p>
+          </div>
+        ) : (
+          <div className="bg-white text-slate-900 rounded-3xl p-5 shadow-xl">
+            <h2 className="text-lg sm:text-xl font-black leading-snug">{pergunta?.pergunta}</h2>
+          </div>
+        )}
 
         {/* Barra de tempo quando alguém apertou o botão */}
-        {sala.roundState === 'BUZZED' && (
+        {esperandoConfirmacao && sala.roundState === 'OPEN' && (
+          <div className="bg-amber-400/20 border border-amber-400 text-amber-200 rounded-2xl p-3 text-center font-black text-sm animate-pulse">
+            ⚡ Conferindo quem apertou primeiro...
+          </div>
+        )}
+
+        {outroAperteiAntes && (
           <div className="bg-white/10 rounded-2xl p-3 border border-amber-400/50">
             <div className="flex items-center justify-between text-sm font-bold mb-1.5">
               <span className="text-amber-300">
-                {euApertei
-                  ? '⚡ SUA VEZ! Toque na resposta certa!'
-                  : `${jogadorRespondendo?.avatar || ''} ${jogadorRespondendo?.name || 'Jogador'} está respondendo...`}
+                {jogadorRespondendo?.avatar || '🎮'} {jogadorRespondendo?.name || 'Outro jogador'} apertou primeiro! Aguarde...
+              </span>
+              <span className="flex items-center gap-1 text-white font-black">
+                <Clock size={15} /> {tempoRestante}s
+              </span>
+            </div>
+            <div className="w-full h-2.5 bg-white/15 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-amber-400 transition-all duration-200"
+                style={{ width: `${porcentagemTempo}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {euApertei && (
+          <div className="bg-white/10 rounded-2xl p-3 border border-amber-400/50">
+            <div className="flex items-center justify-between text-sm font-bold mb-1.5">
+              <span className="text-amber-300">
+                ⚡ VOCÊ APERTOU PRIMEIRO! Escolha a resposta!
               </span>
               <span className="flex items-center gap-1 text-white font-black">
                 <Clock size={15} /> {tempoRestante}s
@@ -727,7 +767,7 @@ export default function App() {
             return (
               <button
                 key={idx}
-                disabled={!euApertei}
+                disabled={!euApertei || esperandoConfirmacao}
                 onClick={() => euApertei && responderAlternativa(idx)}
                 className={`w-full p-3.5 rounded-2xl border text-left font-bold flex items-center gap-3 transition ${estilo}`}
               >

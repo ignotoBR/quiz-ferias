@@ -17,7 +17,7 @@ Regras obrigatórias:
 - Varie a posição da resposta correta entre 0, 1, 2 e 3.`;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       contents: prompt,
       config: {
         responseMimeType: 'application/json',

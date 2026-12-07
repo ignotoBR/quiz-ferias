@@ -3,7 +3,12 @@ import { ref, set, get, update, onValue, runTransaction } from 'firebase/databas
 import { db, conectarJogador } from './firebase';
 import { Trophy, Clock, Sparkles, Users, RotateCcw, LogOut, Volume2, VolumeX } from 'lucide-react';
 
-const AVATARES = ['🦁', '🐼', '🦊', '🐸', '🦄', '🦖', '🐙', '🚀'];
+const AVATARES = [
+  '🦁', '🐼', '🦊', '🐸', '🦄', '🦖', '🐙', '🚀',
+  '🐶', '🐱', '🐭', '🐹', '🐰', '🐻', '🐨', '🐯',
+  '🐷', '🐮', '🐵', '🐔', '🐧', '🐦', '🦉', '🐺',
+  '🐗', '🐴', '🐝', '🐛', '🦋', '🐢', '🐬', '🦈'
+];
 const TEMAS = ['Matemática', 'Animais', 'Desenhos e Filmes', 'Ciências', 'Geografia', 'Conhecimentos Gerais'];
 const NIVEIS = ['Fácil', 'Médio', 'Difícil'];
 const QUANTIDADES = [5, 10, 15];
@@ -379,7 +384,7 @@ export default function App() {
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-indigo-200 mb-2">Escolha seu Personagem</label>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-6 gap-2 max-h-44 overflow-y-auto pr-1">
                 {AVATARES.map((item) => (
                   <button
                     key={item}

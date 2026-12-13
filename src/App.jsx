@@ -34,6 +34,14 @@ function tocarSom(tipo, somAtivo) {
       gain.gain.exponentialRampToValueAtTime(0.01, agora + 0.45);
       osc.start(agora);
       osc.stop(agora + 0.45);
+    } else if (tipo === 'atrasado') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(440, agora);
+      osc.frequency.setValueAtTime(350, agora + 0.12);
+      gain.gain.setValueAtTime(0.2, agora);
+      gain.gain.exponentialRampToValueAtTime(0.01, agora + 0.28);
+      osc.start(agora);
+      osc.stop(agora + 0.28);
     } else if (tipo === 'erro') {
       osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(200, agora);
@@ -59,6 +67,8 @@ export default function App() {
   const [tempoRestante, setTempoRestante] = useState(15);
   const [somAtivo, setSomAtivo] = useState(true);
   const [enviandoClique, setEnviandoClique] = useState(false);
+  // Guarda localmente o clique de quem bateu frações de segundo depois do vencedor
+  const [cliqueAtrasado, setCliqueAtrasado] = useState(null);
 
   const ultimoFeedbackSom = useRef('');
   const jaErreiSom = useRef('');
@@ -95,7 +105,12 @@ export default function App() {
     return () => unsub();
   }, [codigoSala]);
 
-  // Sons e vibração ao acertar ou errar
+  // Limpa o registro de clique atrasado sempre que muda de pergunta ou volta ao lobby
+  useEffect(() => {
+    setCliqueAtrasado(null);
+  }, [sala?.currentQuestion, sala?.status]);
+
+  // Sons e vibração
   useEffect(() => {
     if (!sala || sala.status !== 'PLAYING') return;
 
@@ -112,9 +127,11 @@ export default function App() {
       if (ultimoFeedbackSom.current !== chaveFeedback) {
         ultimoFeedbackSom.current = chaveFeedback;
         if (sala.lastResult.reason === 'CORRECT') {
-          tocarSom('acerto', somAtivo);
-          if (navigator.vibrate && sala.lastResult.winnerId === meuId) {
-            navigator.vibrate([80, 40, 140]);
+          if (sala.lastResult.winnerId === meuId) {
+            tocarSom('acerto', somAtivo);
+            if (navigator.vibrate) navigator.vibrate([80, 40, 140]);
+          } else {
+            tocarSom('atrasado', somAtivo);
           }
         } else {
           tocarSom('erro', somAtivo);
@@ -123,7 +140,7 @@ export default function App() {
     }
   }, [sala, meuId, somAtivo]);
 
-  // Cronômetro geral da pergunta para todos responderem
+  // Cronômetro geral da pergunta
   useEffect(() => {
     if (!sala || sala.status !== 'PLAYING' || sala.roundState !== 'OPEN' || !sala.questionStartedAt) return;
     const limite = sala.settings?.answerTime || 15;
@@ -142,7 +159,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [sala?.roundState, sala?.questionStartedAt, sala?.currentQuestion, codigoSala, meuId]);
 
-  // Avança automaticamente para a próxima pergunta após 3 segundos de feedback
+  // Avança automaticamente para a próxima pergunta após 3.2 segundos
   useEffect(() => {
     if (!sala || sala.status !== 'PLAYING' || sala.roundState !== 'FEEDBACK') return;
     if (sala.hostId !== meuId) return;
@@ -168,7 +185,7 @@ export default function App() {
           lastResult: null
         });
       }
-    }, 3000);
+    }, 3200);
 
     return () => clearTimeout(timeout);
   }, [sala?.roundState, sala?.currentQuestion, sala?.status, codigoSala, meuId]);
@@ -243,7 +260,6 @@ export default function App() {
 
     const temaEscolhido = temaCustom.trim() || sala.settings.theme;
 
-    // Junta o histórico da sala com o histórico salvo no celular do organizador
     let historicoLocal = [];
     try {
       historicoLocal = JSON.parse(localStorage.getItem('quiz_perguntas_usadas') || '[]');
@@ -296,18 +312,36 @@ export default function App() {
     }
   };
 
-  // Corrida direta nas alternativas: o primeiro que clicar na correta leva os pontos!
   const escolherAlternativa = async (indiceEscolhido) => {
     if (!codigoSala || !meuId || !sala || enviandoClique) return;
-    if (sala.roundState !== 'OPEN') return;
     if (sala.wrongAttempts?.[meuId] !== undefined) return;
+    if (cliqueAtrasado !== null) return;
+
+    // Caso o celular já tenha recebido que outra pessoa acertou antes, mas o jogador clicou por reflexo logo depois:
+    if (sala.roundState === 'FEEDBACK') {
+      if (sala.lastResult?.winnerId && sala.lastResult.winnerId !== meuId) {
+        setCliqueAtrasado(indiceEscolhido);
+        tocarSom('atrasado', somAtivo);
+      }
+      return;
+    }
+
+    if (sala.roundState !== 'OPEN') return;
 
     setEnviandoClique(true);
     const salaRef = ref(db, `rooms/${codigoSala}`);
+    let chegueiDepois = false;
 
     try {
       await runTransaction(salaRef, (atual) => {
-        if (!atual || atual.status !== 'PLAYING' || atual.roundState !== 'OPEN') return atual;
+        if (!atual || atual.status !== 'PLAYING') return atual;
+
+        // Se outro jogador já tinha acabado de ganhar no servidor milissegundos antes:
+        if (atual.roundState !== 'OPEN') {
+          chegueiDepois = true;
+          return; // Aborta sem alterar pontos
+        }
+
         if (atual.wrongAttempts && atual.wrongAttempts[meuId] !== undefined) return atual;
 
         const perguntaAtual = atual.questions?.[atual.currentQuestion];
@@ -336,7 +370,6 @@ export default function App() {
           const totalJogadores = Object.keys(atual.players || {}).length;
           const totalErraram = Object.keys(atual.wrongAttempts).length;
 
-          // Se todos erraram, encerra a rodada e mostra a resposta certa
           if (totalErraram >= totalJogadores) {
             atual.roundState = 'FEEDBACK';
             atual.lastResult = {
@@ -346,6 +379,11 @@ export default function App() {
         }
         return atual;
       });
+
+      if (chegueiDepois) {
+        setCliqueAtrasado(indiceEscolhido);
+        tocarSom('atrasado', somAtivo);
+      }
     } finally {
       setEnviandoClique(false);
     }
@@ -657,6 +695,12 @@ export default function App() {
   const minhaEscolhaErrada = sala.wrongAttempts?.[meuId];
   const jaErreiNesta = minhaEscolhaErrada !== undefined;
   const rodadaAberta = sala.roundState === 'OPEN';
+  const euFuiOPrimeiro = sala.roundState === 'FEEDBACK' && sala.lastResult?.winnerId === meuId;
+  const outroAcertouPrimeiro =
+    sala.roundState === 'FEEDBACK' &&
+    sala.lastResult?.reason === 'CORRECT' &&
+    sala.lastResult?.winnerId !== meuId;
+
   const tempoTotal = sala.settings?.answerTime || 15;
   const porcentagemTempo = Math.max(0, Math.min(100, (tempoRestante / tempoTotal) * 100));
 
@@ -673,7 +717,7 @@ export default function App() {
           </button>
         </div>
 
-        {/* Placar ao vivo (risca quem já errou nesta rodada) */}
+        {/* Placar ao vivo */}
         <div className="flex gap-2 overflow-x-auto pb-1">
           {listaJogadores.map((j) => {
             const errouAtual = sala.wrongAttempts?.[j.id] !== undefined;
@@ -683,7 +727,7 @@ export default function App() {
                 key={j.id}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border transition ${
                   venceuAtual
-                    ? 'bg-emerald-400 text-slate-950 border-emerald-300 scale-105'
+                    ? 'bg-amber-400 text-slate-950 border-amber-300 scale-105'
                     : errouAtual
                     ? 'bg-rose-950/60 text-rose-300 border-rose-500/40 opacity-75'
                     : 'bg-white/10 border-white/10 text-white'
@@ -722,22 +766,43 @@ export default function App() {
           </div>
         )}
 
-        {/* Aviso do vencedor da pergunta ou fim do tempo */}
+        {/* Banner de resultado diferenciado: Verde só para quem acertou primeiro! */}
         {sala.roundState === 'FEEDBACK' && sala.lastResult && (
           <div
-            className={`p-3.5 rounded-2xl text-center font-black text-base shadow-lg ${
-              sala.lastResult.reason === 'CORRECT'
+            className={`p-3.5 rounded-2xl text-center font-black text-sm sm:text-base shadow-lg ${
+              euFuiOPrimeiro
                 ? 'bg-emerald-400 text-slate-950'
+                : outroAcertouPrimeiro
+                ? cliqueAtrasado !== null
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-indigo-600 text-white border border-indigo-400'
                 : 'bg-rose-500 text-white'
             }`}
           >
-            {sala.lastResult.reason === 'CORRECT' && (
+            {euFuiOPrimeiro && (
+              <>🏆 VOCÊ ACERTOU PRIMEIRO! +10 pontos 🎉</>
+            )}
+
+            {outroAcertouPrimeiro && cliqueAtrasado === pergunta?.corretaIndex && (
               <>
-                🏆 {sala.lastResult.winnerAvatar} {sala.lastResult.winnerName} acertou primeiro! +10 pontos 🎉
+                ⏱️ Quase! Você marcou a certa, mas {sala.lastResult.winnerAvatar} {sala.lastResult.winnerName} clicou antes!
               </>
             )}
-            {sala.lastResult.reason === 'ALL_WRONG' && '😅 Todo mundo errou! Veja a resposta certa em verde:'}
-            {sala.lastResult.reason === 'TIMEOUT' && '⏰ Tempo esgotado! Veja a resposta certa em verde:'}
+
+            {outroAcertouPrimeiro && cliqueAtrasado !== null && cliqueAtrasado !== pergunta?.corretaIndex && (
+              <>
+                ⏱️ {sala.lastResult.winnerAvatar} {sala.lastResult.winnerName} já tinha acertado primeiro!
+              </>
+            )}
+
+            {outroAcertouPrimeiro && cliqueAtrasado === null && (
+              <>
+                ⚡ {sala.lastResult.winnerAvatar} {sala.lastResult.winnerName} foi mais rápido e levou +10 pontos!
+              </>
+            )}
+
+            {sala.lastResult.reason === 'ALL_WRONG' && '😅 Todo mundo errou! A resposta certa está destacada em azul:'}
+            {sala.lastResult.reason === 'TIMEOUT' && '⏰ Tempo esgotado! A resposta certa está destacada em azul:'}
           </div>
         )}
 
@@ -750,23 +815,49 @@ export default function App() {
         <div className="grid grid-cols-1 gap-2.5 pt-1">
           {pergunta?.opcoes?.map((opcao, idx) => {
             const letra = ['A', 'B', 'C', 'D', 'E'][idx];
-            const possoClicar = rodadaAberta && !jaErreiNesta && !enviandoClique;
+            // Permite que quem ainda não clicou tente clicar mesmo logo após o vencedor (para sentir o feedback de "atrasado")
+            const possoClicar =
+              !jaErreiNesta &&
+              !enviandoClique &&
+              cliqueAtrasado === null &&
+              (rodadaAberta || outroAcertouPrimeiro);
 
             let estilo = 'bg-white/10 border-white/20 text-white hover:bg-white/15 active:scale-98';
+            let seloDireita = null;
 
             if (rodadaAberta && jaErreiNesta) {
               if (idx === minhaEscolhaErrada) {
                 estilo = 'bg-rose-600 text-white border-rose-400';
+                seloDireita = '❌ -5 pts';
               } else {
                 estilo = 'bg-white/5 border-white/10 text-white/50';
               }
             }
 
             if (sala.roundState === 'FEEDBACK') {
-              if (idx === pergunta.corretaIndex) {
+              const ehCorreta = idx === pergunta.corretaIndex;
+
+              if (ehCorreta && euFuiOPrimeiro) {
+                // VERDE: Exclusivo para quem acertou primeiro!
                 estilo = 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-lg scale-[1.01]';
+                seloDireita = '🏆 1º (+10)';
+              } else if (ehCorreta && cliqueAtrasado === idx) {
+                // LARANJA/ÂMBAR: Acertou a alternativa, mas clicou depois do vencedor!
+                estilo = 'bg-amber-500 text-slate-950 border-amber-300 shadow-md';
+                seloDireita = '⏱️ Clicou depois!';
+              } else if (ehCorreta) {
+                // AZUL/ROXO: Mostra qual era a certa para os demais (sem usar verde!)
+                estilo = 'bg-indigo-500/80 text-white border-indigo-300';
+                seloDireita = outroAcertouPrimeiro
+                  ? `${sala.lastResult.winnerAvatar} levou!`
+                  : '✔ Resposta certa';
+              } else if (idx === cliqueAtrasado) {
+                // Clicou atrasado e ainda numa opção errada (não perde pontos pois a rodada já tinha acabado)
+                estilo = 'bg-amber-500/30 text-amber-200 border-amber-400/50';
+                seloDireita = '⏱️ Atrasado';
               } else if (idx === minhaEscolhaErrada) {
                 estilo = 'bg-rose-600/80 text-white border-rose-400';
+                seloDireita = '❌ -5 pts';
               } else {
                 estilo = 'bg-white/5 border-white/10 text-white/50';
               }
@@ -777,12 +868,19 @@ export default function App() {
                 key={idx}
                 disabled={!possoClicar}
                 onClick={() => possoClicar && escolherAlternativa(idx)}
-                className={`w-full p-3.5 rounded-2xl border text-left font-bold flex items-center gap-3 transition ${estilo}`}
+                className={`w-full p-3.5 rounded-2xl border text-left font-bold flex items-center justify-between gap-3 transition ${estilo}`}
               >
-                <span className="w-8 h-8 rounded-xl bg-black/25 flex items-center justify-center font-black text-sm shrink-0">
-                  {letra}
-                </span>
-                <span className="text-sm sm:text-base leading-snug">{opcao}</span>
+                <div className="flex items-center gap-3">
+                  <span className="w-8 h-8 rounded-xl bg-black/25 flex items-center justify-center font-black text-sm shrink-0">
+                    {letra}
+                  </span>
+                  <span className="text-sm sm:text-base leading-snug">{opcao}</span>
+                </div>
+                {seloDireita && (
+                  <span className="text-xs font-black px-2 py-1 rounded-lg bg-black/20 whitespace-nowrap shrink-0">
+                    {seloDireita}
+                  </span>
+                )}
               </button>
             );
           })}

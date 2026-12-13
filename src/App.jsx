@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { ref, set, get, update, onValue, runTransaction } from 'firebase/database';
 import { db, conectarJogador } from './firebase';
-import { Trophy, Clock, Sparkles, Users, RotateCcw, LogOut, Volume2, VolumeX } from 'lucide-react';
+import { Trophy, Clock, Sparkles, Users, RotateCcw, LogOut, Volume2, VolumeX, Zap } from 'lucide-react';
 
 const AVATARES = [
   '🦁', '🐼', '🦊', '🐸', '🦄', '🦖', '🐙', '🚀',
@@ -12,9 +12,8 @@ const AVATARES = [
 const TEMAS = ['Matemática', 'Animais', 'Desenhos e Filmes', 'Ciências', 'Geografia', 'Conhecimentos Gerais'];
 const NIVEIS = ['Fácil', 'Médio', 'Difícil'];
 const QUANTIDADES = [5, 10, 15];
-const TEMPOS = [5, 8, 10, 15, 20];
+const TEMPOS = [8, 10, 15, 20, 30];
 
-// Sons divertidos gerados direto pelo navegador (sem precisar de arquivos MP3)
 function tocarSom(tipo, somAtivo) {
   if (!somAtivo) return;
   try {
@@ -26,15 +25,7 @@ function tocarSom(tipo, somAtivo) {
     gain.connect(ctx.destination);
 
     const agora = ctx.currentTime;
-    if (tipo === 'buzzer') {
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(220, agora);
-      osc.frequency.exponentialRampToValueAtTime(440, agora + 0.18);
-      gain.gain.setValueAtTime(0.25, agora);
-      gain.gain.exponentialRampToValueAtTime(0.01, agora + 0.25);
-      osc.start(agora);
-      osc.stop(agora + 0.25);
-    } else if (tipo === 'acerto') {
+    if (tipo === 'acerto') {
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(523.25, agora);
       osc.frequency.setValueAtTime(659.25, agora + 0.1);
@@ -65,18 +56,18 @@ export default function App() {
   const [temaCustom, setTemaCustom] = useState('');
   const [carregandoIA, setCarregandoIA] = useState(false);
   const [erroMsg, setErroMsg] = useState('');
-  const [tempoRestante, setTempoRestante] = useState(10);
+  const [tempoRestante, setTempoRestante] = useState(15);
   const [somAtivo, setSomAtivo] = useState(true);
-  const ultimoEstadoSom = useRef('');
-  const [esperandoConfirmacao, setEsperandoConfirmacao] = useState(false);
+  const [enviandoClique, setEnviandoClique] = useState(false);
 
-  // Login anônimo automático
+  const ultimoFeedbackSom = useRef('');
+  const jaErreiSom = useRef('');
+
   useEffect(() => {
     const unsub = conectarJogador((uid) => setMeuId(uid));
     return () => unsub && unsub();
   }, []);
 
-  // Mantém a tela do celular acesa durante o jogo
   useEffect(() => {
     let wakeLock = null;
     const ativarWakeLock = async () => {
@@ -88,7 +79,6 @@ export default function App() {
     return () => { if (wakeLock) wakeLock.release(); };
   }, []);
 
-  // Escuta a sala em tempo real
   useEffect(() => {
     if (!codigoSala) return;
     const salaRef = ref(db, `rooms/${codigoSala}`);
@@ -99,45 +89,89 @@ export default function App() {
         setCodigoSala('');
         return;
       }
-      setSala(dados); setEsperandoConfirmacao(false);
+      setSala(dados);
+      setEnviandoClique(false);
     });
     return () => unsub();
   }, [codigoSala]);
 
-  // Efeitos sonoros e vibração quando alguém aperta ou responde
+  // Sons e vibração ao acertar ou errar
   useEffect(() => {
     if (!sala || sala.status !== 'PLAYING') return;
-    const chave = `${sala.currentQuestion}-${sala.roundState}-${sala.buzzedBy}`;
-    if (ultimoEstadoSom.current === chave) return;
-    ultimoEstadoSom.current = chave;
 
-    if (sala.roundState === 'BUZZED') {
-      tocarSom('buzzer', somAtivo);
-      if (navigator.vibrate) navigator.vibrate(sala.buzzedBy === meuId ? [120, 50, 120] : 80);
-    } else if (sala.roundState === 'FEEDBACK' && sala.lastResult) {
-      tocarSom(sala.lastResult.correct ? 'acerto' : 'erro', somAtivo);
+    const minhaTentativaErrada = sala.wrongAttempts?.[meuId];
+    const chaveMeuErro = `${sala.currentQuestion}-${minhaTentativaErrada}`;
+    if (minhaTentativaErrada !== undefined && jaErreiSom.current !== chaveMeuErro) {
+      jaErreiSom.current = chaveMeuErro;
+      tocarSom('erro', somAtivo);
+      if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
+    }
+
+    if (sala.roundState === 'FEEDBACK' && sala.lastResult) {
+      const chaveFeedback = `${sala.currentQuestion}-FEEDBACK-${sala.lastResult.reason}`;
+      if (ultimoFeedbackSom.current !== chaveFeedback) {
+        ultimoFeedbackSom.current = chaveFeedback;
+        if (sala.lastResult.reason === 'CORRECT') {
+          tocarSom('acerto', somAtivo);
+          if (navigator.vibrate && sala.lastResult.winnerId === meuId) {
+            navigator.vibrate([80, 40, 140]);
+          }
+        } else {
+          tocarSom('erro', somAtivo);
+        }
+      }
     }
   }, [sala, meuId, somAtivo]);
 
-  // Cronômetro regressivo quando alguém aperta o botão vermelho
+  // Cronômetro geral da pergunta para todos responderem
   useEffect(() => {
-    if (!sala || sala.status !== 'PLAYING' || sala.roundState !== 'BUZZED' || !sala.buzzedAt) return;
-    const limite = sala.settings?.answerTime || 10;
+    if (!sala || sala.status !== 'PLAYING' || sala.roundState !== 'OPEN' || !sala.questionStartedAt) return;
+    const limite = sala.settings?.answerTime || 15;
 
     const timer = setInterval(() => {
-      const passados = (Date.now() - sala.buzzedAt) / 1000;
+      const passados = (Date.now() - sala.questionStartedAt) / 1000;
       const restante = Math.max(0, Math.ceil(limite - passados));
       setTempoRestante(restante);
 
-      // Se o tempo esgotar, quem apertou (ou o organizador como backup) registra tempo esgotado
-      if (passados >= limite && (sala.buzzedBy === meuId || sala.hostId === meuId)) {
+      if (passados >= limite && sala.hostId === meuId) {
         clearInterval(timer);
-        responderAlternativa(-1);
+        encerrarPorTempoEsgotado();
       }
     }, 200);
 
     return () => clearInterval(timer);
-  }, [sala?.roundState, sala?.buzzedAt, sala?.buzzedBy, codigoSala, meuId]);
+  }, [sala?.roundState, sala?.questionStartedAt, sala?.currentQuestion, codigoSala, meuId]);
+
+  // Avança automaticamente para a próxima pergunta após 3 segundos de feedback
+  useEffect(() => {
+    if (!sala || sala.status !== 'PLAYING' || sala.roundState !== 'FEEDBACK') return;
+    if (sala.hostId !== meuId) return;
+
+    const perguntaAtualIdx = sala.currentQuestion;
+    const timeout = setTimeout(async () => {
+      const snap = await get(ref(db, `rooms/${codigoSala}`));
+      if (!snap.exists()) return;
+      const atual = snap.val();
+      if (atual.status !== 'PLAYING' || atual.roundState !== 'FEEDBACK' || atual.currentQuestion !== perguntaAtualIdx) {
+        return;
+      }
+
+      const proxima = atual.currentQuestion + 1;
+      if (proxima >= (atual.questions?.length || 0)) {
+        await update(ref(db, `rooms/${codigoSala}`), { status: 'FINISHED' });
+      } else {
+        await update(ref(db, `rooms/${codigoSala}`), {
+          currentQuestion: proxima,
+          roundState: 'OPEN',
+          questionStartedAt: Date.now(),
+          wrongAttempts: null,
+          lastResult: null
+        });
+      }
+    }, 3000);
+
+    return () => clearTimeout(timeout);
+  }, [sala?.roundState, sala?.currentQuestion, sala?.status, codigoSala, meuId]);
 
   const salvarPerfil = () => {
     localStorage.setItem('quiz_nome', nome.trim());
@@ -158,13 +192,13 @@ export default function App() {
         theme: 'Matemática',
         level: 'Fácil',
         count: 10,
-        answerTime: 10
+        answerTime: 15
       },
       currentQuestion: 0,
       roundState: 'OPEN',
-      buzzedBy: null,
-      buzzedAt: null,
-      blockedPlayers: {},
+      questionStartedAt: null,
+      wrongAttempts: {},
+      usedQuestions: [],
       lastResult: null,
       players: {
         [meuId]: { name: nome.trim(), avatar, score: 0 }
@@ -209,6 +243,14 @@ export default function App() {
 
     const temaEscolhido = temaCustom.trim() || sala.settings.theme;
 
+    // Junta o histórico da sala com o histórico salvo no celular do organizador
+    let historicoLocal = [];
+    try {
+      historicoLocal = JSON.parse(localStorage.getItem('quiz_perguntas_usadas') || '[]');
+    } catch (e) {}
+    const historicoSala = Array.isArray(sala.usedQuestions) ? sala.usedQuestions : [];
+    const perguntasAnteriores = Array.from(new Set([...historicoLocal, ...historicoSala])).slice(-100);
+
     try {
       const resp = await fetch('/api/gerar-perguntas', {
         method: 'POST',
@@ -216,7 +258,8 @@ export default function App() {
         body: JSON.stringify({
           tema: temaEscolhido,
           nivel: sala.settings.level,
-          quantidade: sala.settings.count
+          quantidade: sala.settings.count,
+          perguntasAnteriores
         })
       });
 
@@ -225,7 +268,10 @@ export default function App() {
         throw new Error(data.erro || 'Erro ao gerar perguntas');
       }
 
-      // Zera os pontos de todo mundo para a nova partida
+      const textosNovos = data.perguntas.map((q) => q.pergunta);
+      const historicoAtualizado = Array.from(new Set([...perguntasAnteriores, ...textosNovos])).slice(-120);
+      localStorage.setItem('quiz_perguntas_usadas', JSON.stringify(historicoAtualizado));
+
       const jogadoresZerados = {};
       Object.entries(sala.players || {}).forEach(([id, p]) => {
         jogadoresZerados[id] = { ...p, score: 0 };
@@ -235,110 +281,87 @@ export default function App() {
         status: 'PLAYING',
         'settings/theme': temaEscolhido,
         questions: data.perguntas,
+        usedQuestions: historicoAtualizado,
         currentQuestion: 0,
         roundState: 'OPEN',
-        buzzedBy: null,
-        buzzedAt: null,
-        blockedPlayers: null,
+        questionStartedAt: Date.now(),
+        wrongAttempts: null,
         lastResult: null,
         players: jogadoresZerados
       });
     } catch (e) {
-      setErroMsg('Falha ao criar perguntas com IA. Verifique se a GEMINI_API_KEY foi salva na Vercel.');
+      setErroMsg('Falha ao criar perguntas com IA. Tente novamente em instantes.');
     } finally {
       setCarregandoIA(false);
     }
   };
 
-  const apertarBotaoVermelho = async () => {
-    if (!codigoSala || !meuId || esperandoConfirmacao) return;
-    setEsperandoConfirmacao(true);
+  // Corrida direta nas alternativas: o primeiro que clicar na correta leva os pontos!
+  const escolherAlternativa = async (indiceEscolhido) => {
+    if (!codigoSala || !meuId || !sala || enviandoClique) return;
+    if (sala.roundState !== 'OPEN') return;
+    if (sala.wrongAttempts?.[meuId] !== undefined) return;
 
+    setEnviandoClique(true);
     const salaRef = ref(db, `rooms/${codigoSala}`);
 
     try {
       await runTransaction(salaRef, (atual) => {
-        if (!atual) return atual;
-        if (atual.roundState === 'OPEN' && !atual.buzzedBy && !atual.blockedPlayers?.[meuId]) {
-          atual.roundState = 'BUZZED';
-          atual.buzzedBy = meuId;
-          atual.buzzedAt = Date.now();
+        if (!atual || atual.status !== 'PLAYING' || atual.roundState !== 'OPEN') return atual;
+        if (atual.wrongAttempts && atual.wrongAttempts[meuId] !== undefined) return atual;
+
+        const perguntaAtual = atual.questions?.[atual.currentQuestion];
+        if (!perguntaAtual) return atual;
+
+        const jogador = atual.players?.[meuId];
+        if (!jogador) return atual;
+
+        const acertou = indiceEscolhido === perguntaAtual.corretaIndex;
+
+        if (acertou) {
+          jogador.score = (jogador.score || 0) + 10;
+          atual.roundState = 'FEEDBACK';
+          atual.lastResult = {
+            reason: 'CORRECT',
+            winnerId: meuId,
+            winnerName: jogador.name || 'Jogador',
+            winnerAvatar: jogador.avatar || '🎮',
+            selectedIndex: indiceEscolhido
+          };
+        } else {
+          jogador.score = (jogador.score || 0) - 5;
+          if (!atual.wrongAttempts) atual.wrongAttempts = {};
+          atual.wrongAttempts[meuId] = indiceEscolhido;
+
+          const totalJogadores = Object.keys(atual.players || {}).length;
+          const totalErraram = Object.keys(atual.wrongAttempts).length;
+
+          // Se todos erraram, encerra a rodada e mostra a resposta certa
+          if (totalErraram >= totalJogadores) {
+            atual.roundState = 'FEEDBACK';
+            atual.lastResult = {
+              reason: 'ALL_WRONG'
+            };
+          }
         }
         return atual;
       });
     } finally {
-      setEsperandoConfirmacao(false);
+      setEnviandoClique(false);
     }
   };
 
-  const responderAlternativa = async (indiceEscolhido) => {
-    if (!sala || sala.roundState !== 'BUZZED') return;
-    const quemRespondeu = sala.buzzedBy;
-    if (!quemRespondeu) return;
-
-    const perguntaAtual = sala.questions[sala.currentQuestion];
-    const acertou = indiceEscolhido === perguntaAtual.corretaIndex;
-    const jogador = sala.players?.[quemRespondeu];
-
-    const novosBloqueados = { ...(sala.blockedPlayers || {}), [quemRespondeu]: true };
-    const totalJogadores = Object.keys(sala.players || {}).length;
-    const totalBloqueados = Object.keys(novosBloqueados).length;
-    const todosTentaram = totalBloqueados >= totalJogadores;
-
-    const atualizacoes = {
-      roundState: 'FEEDBACK',
-      buzzedBy: null,
-      buzzedAt: null,
-      blockedPlayers: novosBloqueados,
-      lastResult: {
-        playerId: quemRespondeu,
-        playerName: jogador?.name || 'Jogador',
-        playerAvatar: jogador?.avatar || '🎮',
-        selectedIndex: indiceEscolhido,
-        correct: acertou,
-        revealAnswer: acertou || todosTentaram
-      }
-    };
-
-    if (acertou) {
-      atualizacoes[`players/${quemRespondeu}/score`] = (jogador?.score || 0) + 10;
-    } else {
-      atualizacoes[`players/${quemRespondeu}/score`] = (jogador?.score || 0) - 5;
-    }
-
-    await update(ref(db, `rooms/${codigoSala}`), atualizacoes);
-
-    // Aguarda 2.8 segundos mostrando o resultado para todos e avança ou abre rebote
-    setTimeout(async () => {
-      const snap = await get(ref(db, `rooms/${codigoSala}`));
-      if (!snap.exists()) return;
-      const estadoAtual = snap.val();
-      if (estadoAtual.roundState !== 'FEEDBACK') return;
-
-      if (acertou || todosTentaram) {
-        const proxima = estadoAtual.currentQuestion + 1;
-        if (proxima >= estadoAtual.questions.length) {
-          await update(ref(db, `rooms/${codigoSala}`), { status: 'FINISHED' });
-        } else {
-          await update(ref(db, `rooms/${codigoSala}`), {
-            currentQuestion: proxima,
-            roundState: 'OPEN',
-            buzzedBy: null,
-            buzzedAt: null,
-            blockedPlayers: null,
-            lastResult: null
-          });
-        }
-      } else {
-        // Rebote para os outros jogadores!
-        await update(ref(db, `rooms/${codigoSala}`), {
-          roundState: 'OPEN',
-          buzzedBy: null,
-          buzzedAt: null,
-          lastResult: null
-        });
-      }
-    }, 2800);
+  const encerrarPorTempoEsgotado = async () => {
+    if (!codigoSala) return;
+    const salaRef = ref(db, `rooms/${codigoSala}`);
+    await runTransaction(salaRef, (atual) => {
+      if (!atual || atual.status !== 'PLAYING' || atual.roundState !== 'OPEN') return atual;
+      atual.roundState = 'FEEDBACK';
+      atual.lastResult = {
+        reason: 'TIMEOUT'
+      };
+      return atual;
+    });
   };
 
   const voltarAoLobby = async () => {
@@ -346,8 +369,7 @@ export default function App() {
     await update(ref(db, `rooms/${codigoSala}`), {
       status: 'LOBBY',
       roundState: 'OPEN',
-      buzzedBy: null,
-      blockedPlayers: null,
+      wrongAttempts: null,
       lastResult: null
     });
   };
@@ -363,11 +385,11 @@ export default function App() {
       <div className="min-h-screen bg-gradient-to-b from-indigo-950 via-purple-950 to-slate-950 flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-white/10 backdrop-blur-md border border-white/15 rounded-3xl p-6 shadow-2xl">
           <div className="text-center mb-6">
-            <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-red-500 shadow-lg shadow-red-500/40 mb-3 text-3xl">
-              🔴
+            <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-amber-400 text-slate-950 shadow-lg shadow-amber-400/40 mb-3">
+              <Zap size={34} />
             </div>
-            <h1 className="text-3xl font-black tracking-tight text-white">Quiz Botão Vermelho!</h1>
-            <p className="text-indigo-200 text-sm mt-1">Quem sabe aperta primeiro!</p>
+            <h1 className="text-3xl font-black tracking-tight text-white">Quiz Dedo Rápido!</h1>
+            <p className="text-indigo-200 text-sm mt-1">Quem tocar na resposta certa primeiro ganha!</p>
           </div>
 
           {erroMsg && (
@@ -384,7 +406,7 @@ export default function App() {
                 maxLength={14}
                 value={nome}
                 onChange={(e) => setNome(e.target.value)}
-                placeholder="Ex: Papai, Sofia, Lucas..."
+                placeholder="Ex: Felipe, Lorenzzo, Paola..."
                 className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/20 text-white placeholder-indigo-300/60 focus:outline-none focus:border-amber-400 text-lg font-semibold"
               />
             </div>
@@ -396,7 +418,7 @@ export default function App() {
                   <button
                     key={item}
                     onClick={() => setAvatar(item)}
-                    className={`text-2xl py-2.5 rounded-xl transition ${
+                    className={`text-2xl py-2 rounded-xl transition ${
                       avatar === item ? 'bg-amber-400 scale-105 shadow-lg' : 'bg-white/10 hover:bg-white/20'
                     }`}
                   >
@@ -459,7 +481,6 @@ export default function App() {
             </button>
           </div>
 
-          {/* Jogadores conectados */}
           <div className="bg-white/10 rounded-2xl p-4 border border-white/15">
             <div className="flex items-center gap-2 text-sm font-bold text-indigo-200 mb-3">
               <Users size={16} /> Jogadores na Sala ({listaJogadores.length})
@@ -483,7 +504,6 @@ export default function App() {
             </div>
           )}
 
-          {/* Configurações (editáveis pelo Organizador, visíveis ao vivo para os demais) */}
           {souHost ? (
             <div className="bg-white/10 rounded-2xl p-4 border border-white/15 space-y-4">
               <div>
@@ -531,7 +551,7 @@ export default function App() {
 
               <div>
                 <label className="block text-xs font-bold uppercase text-indigo-200 mb-2">
-                  ⏱️ Tempo para Responder (após apertar o botão)
+                  ⏱️ Tempo por Pergunta
                 </label>
                 <div className="grid grid-cols-5 gap-2">
                   {TEMPOS.map((seg) => (
@@ -539,7 +559,7 @@ export default function App() {
                       key={seg}
                       onClick={() => atualizarConfig('answerTime', seg)}
                       className={`py-2.5 rounded-xl text-sm font-black transition ${
-                        (sala.settings.answerTime || 10) === seg ? 'bg-amber-400 text-slate-950' : 'bg-white/10'
+                        (sala.settings.answerTime || 15) === seg ? 'bg-amber-400 text-slate-950' : 'bg-white/10'
                       }`}
                     >
                       {seg}s
@@ -568,10 +588,10 @@ export default function App() {
               <button
                 onClick={iniciarPartida}
                 disabled={carregandoIA}
-                className="w-full py-4 rounded-2xl bg-gradient-to-r from-red-500 to-rose-600 font-black text-lg shadow-xl shadow-red-600/30 flex items-center justify-center gap-2 active:scale-95 transition disabled:opacity-60"
+                className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-400 to-teal-500 text-slate-950 font-black text-lg shadow-xl shadow-emerald-500/25 flex items-center justify-center gap-2 active:scale-95 transition disabled:opacity-60"
               >
                 <Sparkles size={20} />
-                {carregandoIA ? 'IA criando perguntas...' : 'Começar Jogo!'}
+                {carregandoIA ? 'IA criando perguntas inéditas...' : 'Começar Jogo!'}
               </button>
             </div>
           ) : (
@@ -581,7 +601,7 @@ export default function App() {
                 📚 Tema: <strong>{sala.settings?.theme}</strong> • 🎯 Nível: <strong>{sala.settings?.level}</strong>
               </div>
               <div className="text-sm text-indigo-200">
-                ❓ {sala.settings?.count} perguntas • ⏱️ Tempo de resposta: <strong>{sala.settings?.answerTime || 10}s</strong>
+                ❓ {sala.settings?.count} perguntas • ⏱️ Tempo: <strong>{sala.settings?.answerTime || 15}s</strong>
               </div>
             </div>
           )}
@@ -634,17 +654,16 @@ export default function App() {
 
   // ================= TELA 3: PARTIDA EM ANDAMENTO =================
   const pergunta = sala.questions?.[sala.currentQuestion];
-  const euApertei = !esperandoConfirmacao && sala.roundState === 'BUZZED' && sala.buzzedBy === meuId;
-  const outroAperteiAntes = sala.roundState === 'BUZZED' && sala.buzzedBy && sala.buzzedBy !== meuId;
-  const estouBloqueado = Boolean(sala.blockedPlayers?.[meuId]);
-  const jogadorRespondendo = sala.buzzedBy ? sala.players?.[sala.buzzedBy] : null;
-  const tempoTotal = sala.settings?.answerTime || 10;
+  const minhaEscolhaErrada = sala.wrongAttempts?.[meuId];
+  const jaErreiNesta = minhaEscolhaErrada !== undefined;
+  const rodadaAberta = sala.roundState === 'OPEN';
+  const tempoTotal = sala.settings?.answerTime || 15;
   const porcentagemTempo = Math.max(0, Math.min(100, (tempoRestante / tempoTotal) * 100));
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-indigo-950 via-purple-950 to-slate-950 flex flex-col justify-between p-4">
-      {/* Placar no topo */}
+    <div className="min-h-screen bg-gradient-to-b from-indigo-950 via-purple-950 to-slate-950 flex flex-col p-4">
       <div className="max-w-lg w-full mx-auto space-y-3">
+        {/* Cabeçalho */}
         <div className="flex items-center justify-between text-xs font-bold text-indigo-200">
           <span>
             Pergunta {sala.currentQuestion + 1} de {sala.questions?.length} • {sala.settings?.theme}
@@ -654,150 +673,120 @@ export default function App() {
           </button>
         </div>
 
+        {/* Placar ao vivo (risca quem já errou nesta rodada) */}
         <div className="flex gap-2 overflow-x-auto pb-1">
-          {listaJogadores.map((j) => (
-            <div
-              key={j.id}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border ${
-                sala.buzzedBy === j.id
-                  ? 'bg-amber-400 text-slate-950 border-amber-300 animate-pulse'
-                  : 'bg-white/10 border-white/10'
-              }`}
-            >
-              <span>{j.avatar}</span>
-              <span>{j.name}:</span>
-              <span className="font-black">{j.score || 0}</span>
-            </div>
-          ))}
+          {listaJogadores.map((j) => {
+            const errouAtual = sala.wrongAttempts?.[j.id] !== undefined;
+            const venceuAtual = sala.roundState === 'FEEDBACK' && sala.lastResult?.winnerId === j.id;
+            return (
+              <div
+                key={j.id}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap border transition ${
+                  venceuAtual
+                    ? 'bg-emerald-400 text-slate-950 border-emerald-300 scale-105'
+                    : errouAtual
+                    ? 'bg-rose-950/60 text-rose-300 border-rose-500/40 opacity-75'
+                    : 'bg-white/10 border-white/10 text-white'
+                }`}
+              >
+                <span>{j.avatar}</span>
+                <span>{j.name}:</span>
+                <span className="font-black">{j.score || 0}</span>
+                {errouAtual && <span>❌</span>}
+              </div>
+            );
+          })}
         </div>
 
-        {/* Cartão da Pergunta (some apenas para quem clicou no botão vermelho durante sua vez de responder) */}
-        {euApertei ? (
-          <div className="bg-white/10 border border-amber-400/40 text-amber-200 rounded-3xl p-5 text-center shadow-xl">
-            <div className="text-lg font-black">🙈 Pergunta escondida!</div>
-            <p className="text-xs text-indigo-200 mt-1">
-              Escolha a alternativa certa antes que o tempo acabe!
-            </p>
-          </div>
-        ) : (
-          <div className="bg-white text-slate-900 rounded-3xl p-5 shadow-xl">
-            <h2 className="text-lg sm:text-xl font-black leading-snug">{pergunta?.pergunta}</h2>
-          </div>
-        )}
-
-        {/* Barra de tempo quando alguém apertou o botão */}
-        {esperandoConfirmacao && sala.roundState === 'OPEN' && (
-          <div className="bg-amber-400/20 border border-amber-400 text-amber-200 rounded-2xl p-3 text-center font-black text-sm animate-pulse">
-            ⚡ Conferindo quem apertou primeiro...
-          </div>
-        )}
-
-        {outroAperteiAntes && (
-          <div className="bg-white/10 rounded-2xl p-3 border border-amber-400/50">
-            <div className="flex items-center justify-between text-sm font-bold mb-1.5">
-              <span className="text-amber-300">
-                {jogadorRespondendo?.avatar || '🎮'} {jogadorRespondendo?.name || 'Outro jogador'} apertou primeiro! Aguarde...
+        {/* Barra de tempo geral da pergunta */}
+        {rodadaAberta && (
+          <div className="bg-white/10 rounded-2xl p-3 border border-white/15">
+            <div className="flex items-center justify-between text-xs sm:text-sm font-bold mb-1.5">
+              <span className={jaErreiNesta ? 'text-rose-300' : 'text-amber-300'}>
+                {jaErreiNesta
+                  ? '❌ Você errou (-5 pts)! Aguardando os outros...'
+                  : '⚡ Toque primeiro na alternativa correta!'}
               </span>
               <span className="flex items-center gap-1 text-white font-black">
                 <Clock size={15} /> {tempoRestante}s
               </span>
             </div>
-            <div className="w-full h-2.5 bg-white/15 rounded-full overflow-hidden">
+            <div className="w-full h-2 bg-white/15 rounded-full overflow-hidden">
               <div
-                className="h-full bg-amber-400 transition-all duration-200"
+                className={`h-full transition-all duration-200 ${
+                  tempoRestante <= 4 ? 'bg-rose-500' : 'bg-amber-400'
+                }`}
                 style={{ width: `${porcentagemTempo}%` }}
               />
             </div>
           </div>
         )}
 
-        {euApertei && (
-          <div className="bg-white/10 rounded-2xl p-3 border border-amber-400/50">
-            <div className="flex items-center justify-between text-sm font-bold mb-1.5">
-              <span className="text-amber-300">
-                ⚡ VOCÊ APERTOU PRIMEIRO! Escolha a resposta!
-              </span>
-              <span className="flex items-center gap-1 text-white font-black">
-                <Clock size={15} /> {tempoRestante}s
-              </span>
-            </div>
-            <div className="w-full h-2.5 bg-white/15 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-amber-400 transition-all duration-200"
-                style={{ width: `${porcentagemTempo}%` }}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Aviso de Acertou / Errou para todos os celulares */}
+        {/* Aviso do vencedor da pergunta ou fim do tempo */}
         {sala.roundState === 'FEEDBACK' && sala.lastResult && (
           <div
-            className={`p-3.5 rounded-2xl text-center font-black text-base ${
-              sala.lastResult.correct ? 'bg-emerald-500 text-slate-950' : 'bg-rose-500 text-white'
+            className={`p-3.5 rounded-2xl text-center font-black text-base shadow-lg ${
+              sala.lastResult.reason === 'CORRECT'
+                ? 'bg-emerald-400 text-slate-950'
+                : 'bg-rose-500 text-white'
             }`}
           >
-            {sala.lastResult.playerAvatar} {sala.lastResult.playerName}{' '}
-            {sala.lastResult.selectedIndex === -1
-              ? 'deixou o tempo acabar! -5 pontos ⏰'
-              : sala.lastResult.correct
-              ? 'ACERTOU! +10 pontos 🎉'
-              : 'ERROU! -5 pontos ❌'}
+            {sala.lastResult.reason === 'CORRECT' && (
+              <>
+                🏆 {sala.lastResult.winnerAvatar} {sala.lastResult.winnerName} acertou primeiro! +10 pontos 🎉
+              </>
+            )}
+            {sala.lastResult.reason === 'ALL_WRONG' && '😅 Todo mundo errou! Veja a resposta certa em verde:'}
+            {sala.lastResult.reason === 'TIMEOUT' && '⏰ Tempo esgotado! Veja a resposta certa em verde:'}
           </div>
         )}
 
-        {/* As 4 Alternativas (visíveis para todos; clicáveis apenas para quem apertou o botão vermelho) */}
-        <div className="grid grid-cols-1 gap-2.5">
-          {pergunta?.opcoes?.map((opcao, idx) => {
-            const letra = ['A', 'B', 'C', 'D'][idx];
-            let estilo = 'bg-white/10 border-white/15 text-white';
+        {/* Cartão da Pergunta */}
+        <div className="bg-white text-slate-900 rounded-3xl p-5 shadow-xl">
+          <h2 className="text-lg sm:text-xl font-black leading-snug">{pergunta?.pergunta}</h2>
+        </div>
 
-            if (euApertei) {
-              estilo = 'bg-amber-400 text-slate-950 border-amber-300 shadow-lg active:scale-98 cursor-pointer';
+        {/* As 5 Alternativas (A, B, C, D, E) */}
+        <div className="grid grid-cols-1 gap-2.5 pt-1">
+          {pergunta?.opcoes?.map((opcao, idx) => {
+            const letra = ['A', 'B', 'C', 'D', 'E'][idx];
+            const possoClicar = rodadaAberta && !jaErreiNesta && !enviandoClique;
+
+            let estilo = 'bg-white/10 border-white/20 text-white hover:bg-white/15 active:scale-98';
+
+            if (rodadaAberta && jaErreiNesta) {
+              if (idx === minhaEscolhaErrada) {
+                estilo = 'bg-rose-600 text-white border-rose-400';
+              } else {
+                estilo = 'bg-white/5 border-white/10 text-white/50';
+              }
             }
 
-            if (sala.roundState === 'FEEDBACK' && sala.lastResult) {
-              if (sala.lastResult.revealAnswer && idx === pergunta.corretaIndex) {
-                estilo = 'bg-emerald-500 text-slate-950 border-emerald-300';
-              } else if (idx === sala.lastResult.selectedIndex && !sala.lastResult.correct) {
-                estilo = 'bg-rose-600 text-white border-rose-400';
+            if (sala.roundState === 'FEEDBACK') {
+              if (idx === pergunta.corretaIndex) {
+                estilo = 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-lg scale-[1.01]';
+              } else if (idx === minhaEscolhaErrada) {
+                estilo = 'bg-rose-600/80 text-white border-rose-400';
+              } else {
+                estilo = 'bg-white/5 border-white/10 text-white/50';
               }
             }
 
             return (
               <button
                 key={idx}
-                disabled={!euApertei || esperandoConfirmacao}
-                onClick={() => euApertei && responderAlternativa(idx)}
+                disabled={!possoClicar}
+                onClick={() => possoClicar && escolherAlternativa(idx)}
                 className={`w-full p-3.5 rounded-2xl border text-left font-bold flex items-center gap-3 transition ${estilo}`}
               >
-                <span className="w-7 h-7 rounded-lg bg-black/20 flex items-center justify-center font-black text-sm shrink-0">
+                <span className="w-8 h-8 rounded-xl bg-black/25 flex items-center justify-center font-black text-sm shrink-0">
                   {letra}
                 </span>
-                <span className="text-sm sm:text-base">{opcao}</span>
+                <span className="text-sm sm:text-base leading-snug">{opcao}</span>
               </button>
             );
           })}
         </div>
-      </div>
-
-      {/* BOTÃO VERMELHO 3D GIGANTE */}
-      <div className="max-w-lg w-full mx-auto pt-4 pb-2 flex flex-col items-center">
-        {sala.roundState === 'OPEN' && !estouBloqueado && (
-          <button
-            onClick={apertarBotaoVermelho}
-            className="w-44 h-44 rounded-full bg-gradient-to-b from-red-500 to-red-700 border-8 border-red-900 shadow-[0_12px_0_#7f1d1d,0_20px_35px_rgba(239,68,68,0.5)] active:translate-y-2 active:shadow-[0_4px_0_#7f1d1d] flex flex-col items-center justify-center transition"
-          >
-            <span className="text-2xl font-black tracking-wider text-white drop-shadow">SEI A</span>
-            <span className="text-2xl font-black tracking-wider text-white drop-shadow">RESPOSTA!</span>
-          </button>
-        )}
-
-        {sala.roundState === 'OPEN' && estouBloqueado && (
-          <div className="py-6 text-center text-rose-300 font-bold text-sm">
-            Você já tentou nesta pergunta! Aguardando o rebote dos outros jogadores...
-          </div>
-        )}
       </div>
     </div>
   );
